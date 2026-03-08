@@ -11,8 +11,9 @@
             background: black;
             margin: 0;
             padding: 0;
-            display: flex;
+            display: block;
             font-family: Arial, Helvetica, sans-serif;
+            box-sizing: border-box;
         }
 
         html, body {
@@ -20,10 +21,60 @@
             width: 100%;
         }
 
+        /* Grid-based mosaic for multiple streams */
+        :root { --cols: 3; --gap: 8px; --padding: 8px; --tile-height: 200px; }
         .flex {
-            flex-wrap: wrap;
-            align-content: flex-start;
-            align-items: flex-start;
+            display: grid !important;
+            gap: var(--gap);
+            padding: var(--padding);
+            grid-template-columns: repeat(var(--cols), 1fr);
+            grid-auto-rows: auto; /* let each row size to its content (tile height) */
+            grid-auto-flow: row;
+            align-content: start;
+            align-items: start; /* ensure items don't stretch/overlap */
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        /* Make sure each custom element behaves as a grid item */
+        video-stream {
+            display: block;
+            width: 100%;
+            background: #000;
+            height: var(--tile-height);
+            min-height: 120px;
+            max-height: calc(100vh - 80px);
+            position: relative; /* allow absolute children */
+            overflow: hidden;
+            box-sizing: border-box;
+        }
+
+        /* Inner video fills the tile but keep its aspect with letterboxing */
+        video-stream > video {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            object-fit: contain !important;
+            background: black !important;
+            display: block !important;
+        }
+
+        /* keep overlay info above the video */
+        video-stream .info {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 2;
+        }
+        
+        /* Mobile: force single column and smaller tiles */
+        @media (max-width: 600px) {
+            :root { --cols: 1; --gap: 6px; --padding: 6px; --tile-height: 160px; }
+            .flex { grid-template-columns: 1fr !important; }
+            video-stream { height: var(--tile-height); }
+            video-stream > video { object-fit: contain !important; }
         }
     </style>
 </head>
@@ -44,24 +95,88 @@
         modes.push(modes[0]);
     }
 
-    if (streams.length > 1) {
-        document.body.className = 'flex';
-    }
+    // Always use mosaic grid layout for streams
+    document.body.classList.add('flex');
 
     const background = params.get('background') !== 'false';
-    const width = '1 0 ' + (params.get('width') || '320px');
 
     for (let i = 0; i < streams.length; i++) {
         /** @type {VideoStream} */
         const video = document.createElement('video-stream');
         video.background = background;
         video.mode = modes[i] || video.mode;
-        video.style.flex = width;
         video.src = new URL('api/ws?src=' + encodeURIComponent(streams[i]), location.href);
         document.body.appendChild(video);
     }
 
     document.title = streams.join('/') + ' - go2rtc';
+    // compute square-like grid: cols = ceil(sqrt(n))
+    const n = streams.length || 1;
+    let cols = Math.max(1, Math.ceil(Math.sqrt(n)));
+    document.documentElement.style.setProperty('--cols', cols);
+
+    // Allow overriding cols from server config (`app.Info.tiles_per_row`) if provided
+    (async () => {
+        try {
+            const r = await fetch('api', {cache: 'no-cache'});
+            if (!r.ok) return;
+            const info = await r.json();
+            if (info && info.tiles_per_row) {
+                const p = Number(info.tiles_per_row);
+                if (Number.isInteger(p) && p > 0) {
+                    cols = p;
+                    document.documentElement.style.setProperty('--cols', cols);
+                }
+            }
+        } catch (e) {
+            // ignore
+        }
+    })();
+
+    // keep default flow: do not force last tile to span multiple columns
+
+    // Recompute layout (cols/rows/tile height) and apply
+    async function updateLayout() {
+        // try server override
+        try {
+            const r = await fetch('api', {cache: 'no-cache'});
+            if (r.ok) {
+                const info = await r.json();
+                if (info && info.tiles_per_row) {
+                    const p = Number(info.tiles_per_row);
+                    if (Number.isInteger(p) && p > 0) cols = p;
+                }
+            }
+        } catch (e) {
+            // ignore network errors
+        }
+
+        document.documentElement.style.setProperty('--cols', cols);
+
+        const rows = Math.max(1, Math.ceil(n / cols));
+
+        // compute available height for tiles
+        const vh = window.innerHeight;
+        const gap = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--gap')) || 8;
+        const padding = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--padding')) || 8;
+        const totalGaps = gap * (rows - 1);
+        const totalPadding = padding * 2;
+        // leave some room for browser UI, set tile height
+        let tileHeight = Math.floor((vh - totalGaps - totalPadding - 40) / rows);
+        if (tileHeight < 120) tileHeight = 120;
+        const maxTile = Math.floor((vh - 80));
+        if (tileHeight > maxTile) tileHeight = maxTile;
+
+        document.documentElement.style.setProperty('--tile-height', tileHeight + 'px');
+    }
+
+    // initial layout and on resize (debounced)
+    updateLayout();
+    let resizeT;
+    window.addEventListener('resize', () => {
+        clearTimeout(resizeT);
+        resizeT = setTimeout(updateLayout, 150);
+    });
 </script>
 </body>
 </html>
