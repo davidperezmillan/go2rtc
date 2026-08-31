@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 )
 
 var (
@@ -82,11 +83,26 @@ func Init() {
 		Mod struct {
 			Modules []string `yaml:"modules"`
 		} `yaml:"app"`
+		Api struct {
+			TilesPerRow int `yaml:"tiles_per_row"`
+		} `yaml:"api"`
 	}
 
 	LoadConfig(&cfg)
 
 	Modules = cfg.Mod.Modules
+
+	// Read optional tiles per row from YAML config (preferred)
+	if cfg.Api.TilesPerRow > 0 {
+		Info["tiles_per_row"] = cfg.Api.TilesPerRow
+	} else {
+		// Fallback to environment variable for backward compatibility
+		if v := os.Getenv("TILES_PER_ROW"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				Info["tiles_per_row"] = n
+			}
+		}
+	}
 }
 
 func readRevisionTime() (revision, vcsTime string) {
